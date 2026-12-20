@@ -126,6 +126,7 @@ pnpm dev
 
 - ブラウザが開くのは learning-app（5173）だけです。API と教材ファイルは learning-app の dev サーバーが demo-api（8001）へ中継するので、どちらのポートも「プライベート」のままで動きます。公開に変える必要はありません
 - この中継は、ブラウザで開いた Codespace で使う前提です。VS Code のデスクトップ版から Codespace につないだ場合は動きません
+- 手元の VS Code の dev container（Dev Containers 拡張）でも `pnpm dev` は同じ仕組みで動きます（環境変数 `REMOTE_CONTAINERS` が設定されているときに自動で切り替わります）。ブラウザでは、ターミナルに出る `http://127.0.0.1:5173` ではなく **`http://localhost:5173`** を開いてください。`127.0.0.1` で開くと、demo-api の CORS の許可（`http://localhost:5173`）と食い違い、「ユーザー登録に失敗しました」と表示されます
 
 ### 5. システムプロンプトを書き換える
 
@@ -157,6 +158,7 @@ Codespaces では `QURI_TRACE=1` にしてあり、質問を送るたびに、`p
 | 症状 | 対処 |
 |------|------|
 | `pnpm dev` が「MSW モックモードで起動します」と表示する | 表示された不足を解消して `pnpm dev` をやり直す。シークレットを Codespace を作った後に登録したときは、Codespace を停止して再開する。急ぐときは `apps/demo-api/.env` に `OPENAI_API_KEY=...` と `ANSWER_AGENT_MODEL_NAME=...` を書いてもよい（`.gitignore` 済み） |
+| 「サーバーとの接続が予期なく解除された」などでページが開かない（dev container） | `echo $REMOTE_CONTAINERS` が空でないか確かめる。Vite が `[::1]` だけで待つと、ポートの転送（IPv4）が届かない。`ss -ltnp \| grep 5173` で `127.0.0.1:5173` になっていればよい |
 | `Port 5173 is already in use` で止まる | 前の `pnpm dev` が残っている。そのターミナルが残っていれば Ctrl+C で止める。見つからなければ、下の「残った `pnpm dev` を止める」の手順で止めてからやり直す |
 | 質問を送るとエラーになる | ターミナルの demo-api のログを見る。API キーの誤りやモデル名の誤りが多い。モデルによっては動かないことがあるので、まず `ANSWER_AGENT_MODEL_NAME` を既定の `gpt-5.6-luna` にして試す |
 | 教材を開くと 404 になる | `apps/demo-api/data/materials/` のファイル名が索引と一致しているか確かめる（[`apps/demo-api/README.md`](apps/demo-api/README.md) を参照） |

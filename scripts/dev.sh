@@ -50,13 +50,22 @@ trap cleanup EXIT INT TERM
 
 LEARNING_APP_PORT=5173
 DEMO_API_URL="http://localhost:$DEMO_API_PORT"
+VITE_HOST_ARGS=()
 if [ -n "${CODESPACE_NAME:-}" ] && [ -n "${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-}" ]; then
   # Codespaces ではブラウザが転送されたアドレスから learning-app だけを開く。API と教材ファイルは
   # 同じアドレスに向け、Vite の dev サーバーが demo-api へ中継する。demo-api のポートを公開せずに済み、CORS も要らない
   APP_ORIGIN="https://${CODESPACE_NAME}-${LEARNING_APP_PORT}.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}"
+elif [ -n "${REMOTE_CONTAINERS:-}" ]; then
+  # 手元の VS Code の dev container（Dev Containers 拡張が REMOTE_CONTAINERS を設定する。値は版で違うので、空かどうかだけ見る）でも、ブラウザに届くのは転送した 5173 だけ（demo-api の 8001 は転送しない）。
+  # そのため Codespaces と同じく、API は learning-app と同じ起点に向けて Vite に中継させる
+  APP_ORIGIN="http://localhost:$LEARNING_APP_PORT"
+fi
+if [ -n "${APP_ORIGIN:-}" ]; then
   export PUBLIC_BASE_URL="$APP_ORIGIN"
   export VITE_API_PROXY_TARGET="$DEMO_API_URL"
   API_BASE_URL="$APP_ORIGIN"
+  # ポートの転送は IPv4 の 127.0.0.1 に届く。Vite の既定の localhost は [::1] だけで待つことがあり、その場合は接続が切れる
+  VITE_HOST_ARGS=(--host 127.0.0.1)
   echo "learning-app は $APP_ORIGIN で開きます"
 else
   API_BASE_URL="$DEMO_API_URL"
@@ -74,4 +83,4 @@ DEMO_API_PID=$!
 # 注意: apps/learning-app/.env.local に VITE_AUTH0_* が設定されていると
 # Auth0 モードになるため、ローカル demo-api モードでは空にしておくこと。
 # 別のポートに逃げると demo-api の CORS や Codespaces のアドレスと食い違うため、5173 が使用中なら起動を止める
-VITE_API_BASE_URL="$API_BASE_URL" pnpm --filter learning-app dev --port "$LEARNING_APP_PORT" --strictPort
+VITE_API_BASE_URL="$API_BASE_URL" pnpm --filter learning-app dev --port "$LEARNING_APP_PORT" --strictPort ${VITE_HOST_ARGS[@]+"${VITE_HOST_ARGS[@]}"}
