@@ -25,6 +25,7 @@ fi
 # learning-app がどの API に繋がるか（VITE_API_BASE_URL）を記録する。未設定なら MSW モック
 _FAKE_PNPM = """#!/usr/bin/env bash
 echo "[fake pnpm] $* VITE_API_BASE_URL=${VITE_API_BASE_URL:-}"
+echo "[fake pnpm env] VITE_API_PROXY_TARGET=${VITE_API_PROXY_TARGET:-}"
 """
 
 
@@ -47,11 +48,12 @@ def fake_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _run_dev(repo: Path, env_file: str) -> str:
+def _run_dev(repo: Path, env_file: str, extra_env: dict[str, str] | None = None) -> str:
     (repo / "apps" / "demo-api" / ".env").write_text(env_file, encoding="utf-8")
     env = {
         "HOME": os.environ.get("HOME", "/tmp"),
         "PATH": f"{repo.parent / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        **(extra_env or {}),
     }
     result = subprocess.run(
         ["bash", str(repo / "scripts" / "dev.sh")],
@@ -101,3 +103,28 @@ class TestDevScript:
         assert "MSW モックモードで起動します" in out
         assert "  - GEMINI_API_KEY が設定されていません（LLM_PROVIDER=gemini）。" in out
         assert "[fake pnpm] --filter learning-app dev VITE_API_BASE_URL=\n" in out
+
+    def test_ローカルのdev_containerではlocalhostのポート転送だけで動くようにviteへ中継させる(
+        self, fake_repo: Path
+    ) -> None:
+        out = _run_dev(
+            fake_repo,
+            "LLM_PROVIDER=openai\nOPENAI_API_KEY=sk-fake\nANSWER_AGENT_MODEL_NAME=gpt-5.4\n",
+            {"REMOTE_CONTAINERS": "1"},
+        )
+
+        # ブラウザには 5173 だけを転送するので、API は learning-app と同じ起点に向け、vite が demo-api へ中継する
+        assert "VITE_API_BASE_URL=http://localhost:5173" in out
+        assert "VITE_API_PROXY_TARGET=http://localhost:8001" in out
+        # ポートの転送は IPv4 の 127.0.0.1 に届くので、vite の既定の [::1] だけで待たせない
+        assert "dev --port 5173 --strictPort --host 127.0.0.1" in out
+
+    def test_dev_containerの外ではviteの待ち受けも中継も変えない(self, fake_repo: Path) -> None:
+        out = _run_dev(
+            fake_repo,
+            "LLM_PROVIDER=openai\nOPENAI_API_KEY=sk-fake\nANSWER_AGENT_MODEL_NAME=gpt-5.4\n",
+        )
+
+        assert "VITE_API_BASE_URL=http://localhost:8001" in out
+        assert "VITE_API_PROXY_TARGET=\n" in out
+        assert "--host" not in out
