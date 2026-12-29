@@ -108,6 +108,25 @@ class TestValidateSettings:
             validate_settings(settings)
         assert "ANSWER_AGENT_MODEL_NAME=<model-name>  # 例: gemini-" in str(exc_info.value)
 
+    def test_BedrockではAPIキーがなくてもAWS_REGIONがあれば例外なし(self) -> None:
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            openai_api_key="",
+            gemini_api_key="",
+            aws_region="us-east-1",
+            answer_agent_model_name="amazon.nova-lite-v1:0",
+        )
+        validate_settings(settings)  # 例外なし
+
+    def test_BedrockでAWS_REGION未設定ではRuntimeErrorが発生する(self) -> None:
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            aws_region="",
+            answer_agent_model_name="amazon.nova-lite-v1:0",
+        )
+        with pytest.raises(RuntimeError, match="AWS_REGION"):
+            validate_settings(settings)
+
     def test_対応していないLLM_PROVIDERは設定の読み込みで拒否される(self) -> None:
         with pytest.raises(ValidationError, match="llm_provider"):
             AgentSettings(llm_provider="anthropic")  # type: ignore[arg-type]

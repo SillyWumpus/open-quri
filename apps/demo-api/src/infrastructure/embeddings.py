@@ -2,11 +2,15 @@
 
 OpenAIEmbedder は matsuolab/quri の `infra/s3_vectors/helpers.py` の embed_text と同じモデル・
 呼び出しをローカル用に切り出したもの。GeminiEmbedder は、Gemini API の無料枠だけで
-demo-api を動かすためのもの。どちらもクエリ埋め込みは利用者自身の API キーで生成する。
+demo-api を動かすためのもの。BedrockEmbedder は、講座の AWS 環境で動かすためのもの。
+どれもクエリ埋め込みは利用者自身の認証情報で生成する。
 """
 
+import asyncio
+import json
 from typing import Literal, Protocol
 
+from botocore.client import BaseClient
 from google import genai
 from google.genai import types
 from openai import AsyncOpenAI
@@ -16,6 +20,10 @@ from src.infrastructure.index_db import EmbeddingModel
 OPENAI_EMBEDDING_MODEL = EmbeddingModel(name="text-embedding-3-large", dimensions=3072)
 # 総当たりのコサイン類似度を Python で計算するため、既定の 3072 次元より小さい 768 次元にする
 GEMINI_EMBEDDING_MODEL = EmbeddingModel(name="gemini-embedding-001", dimensions=768)
+# 総当たりの計算量を抑えるため、Titan V2 で選べる 1024 / 512 / 256 次元のうち 512 次元にする
+BEDROCK_EMBEDDING_MODEL = EmbeddingModel(name="amazon.titan-embed-text-v2:0", dimensions=512)
+
+_BEDROCK_MAX_CONCURRENCY = 8
 
 
 class Embedder(Protocol):
@@ -86,3 +94,34 @@ class GeminiEmbedder:
         if resp.embeddings is None:
             raise ValueError("Gemini API の応答に埋め込みが含まれていません")
         return [list(e.values or []) for e in resp.embeddings]
+
+
+class BedrockEmbedder:
+    """Amazon Bedrock の Titan Text Embeddings V2 による Embedder 実装"""
+
+    model = BEDROCK_EMBEDDING_MODEL
+
+    def __init__(self, client: BaseClient):
+        self._client = client
+
+    async def embed(self, text: str) -> list[float]:
+        return await asyncio.to_thread(self.embed_sync, text)
+
+    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        # Titan は 1 回の呼び出しで 1 テキストしか受け取らないため、並行して呼ぶ
+        semaphore = asyncio.Semaphore(_BEDROCK_MAX_CONCURRENCY)
+
+        async def embed_one(text: str) -> list[float]:
+            async with semaphore:
+                return await self.embed(text)
+
+        return list(await asyncio.gather(*(embed_one(text) for text in texts)))
+
+    def embed_sync(self, text: str) -> list[float]:
+        response = self._client.invoke_model(
+            modelId=self.model.name,
+            body=json.dumps(
+                {"inputText": text, "dimensions": self.model.dimensions, "normalize": True}
+            ),
+        )
+        return json.loads(response["body"].read())["embedding"]

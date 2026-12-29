@@ -15,7 +15,13 @@ from scripts.check_settings import main
 def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """開発者の .env や環境変数の設定を読まないようにする"""
     monkeypatch.chdir(tmp_path)
-    for name in ("LLM_PROVIDER", "OPENAI_API_KEY", "GEMINI_API_KEY", "ANSWER_AGENT_MODEL_NAME"):
+    for name in (
+        "LLM_PROVIDER",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "AWS_REGION",
+        "ANSWER_AGENT_MODEL_NAME",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -92,4 +98,4 @@ class TestCheckSettingsScript:
         out = capsys.readouterr().out
         assert exit_code == 1
         assert "LLM_PROVIDER" in out
-        assert "'openai' or 'gemini'" in out
+        assert "'openai', 'gemini' or 'bedrock'" in out

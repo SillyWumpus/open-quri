@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from botocore.exceptions import ClientError
 
 from src.infrastructure.index_db import EmbeddingModel, create_index_schema, get_index_meta
 from src.infrastructure.index_reembedder import RetryingEmbedder, reembed_index
@@ -146,6 +147,31 @@ class TestRetryingEmbedder:
 
         assert await embedder.embed_batch(["a"]) == [[1.0, 1.0, 0.0]]
         assert waits == [10, 20]
+
+    async def test_Bedrockの利用上限で失敗したときも待って再試行する(self) -> None:
+        class ThrottledOnce(RecordingEmbedder):
+            throttled = False
+
+            async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+                if not self.throttled:
+                    self.throttled = True
+                    raise ClientError(
+                        {
+                            "Error": {
+                                "Code": "ThrottlingException",
+                                "Message": "Too many requests",
+                            },
+                            "ResponseMetadata": {"HTTPStatusCode": 429},
+                        },
+                        "InvokeModel",
+                    )
+                return await super().embed_batch(texts)
+
+        embedder = RetryingEmbedder(
+            ThrottledOnce(), max_attempts=2, first_wait_seconds=1, sleep=_no_sleep
+        )
+
+        assert await embedder.embed_batch(["a"]) == [[1.0, 1.0, 0.0]]
 
     async def test_再試行の上限を超えたら例外を伝える(self) -> None:
         embedder = RetryingEmbedder(

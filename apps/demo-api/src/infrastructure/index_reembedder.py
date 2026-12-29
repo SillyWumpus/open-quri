@@ -9,6 +9,8 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from botocore.exceptions import ClientError
+
 from src.infrastructure.chunk_context import chunk_embedding_text
 from src.infrastructure.embeddings import Embedder
 from src.infrastructure.index_db import EmbeddingModel, create_index_schema
@@ -28,6 +30,8 @@ ORDER BY c.id
 
 
 def _is_rate_limited(error: Exception) -> bool:
+    if isinstance(error, ClientError):
+        return error.response["Error"]["Code"] == "ThrottlingException"
     # Gemini（google-genai）の例外は code、OpenAI の例外は status_code に HTTP の状態を持つ
     return _RATE_LIMITED in (getattr(error, "code", None), getattr(error, "status_code", None))
 
