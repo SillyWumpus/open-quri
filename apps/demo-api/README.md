@@ -29,9 +29,10 @@ uv sync --all-extras
 
 ```bash
 # .env または環境変数で設定
-LLM_PROVIDER=openai                    # 既定値（openai か gemini。チャット応答とクエリ埋め込みの提供元）
+LLM_PROVIDER=openai                    # 既定値（openai・gemini・bedrock。チャット応答とクエリ埋め込みの提供元）
 OPENAI_API_KEY=sk-...                  # LLM_PROVIDER=openai のとき必須
 GEMINI_API_KEY=...                     # LLM_PROVIDER=gemini のとき必須
+AWS_REGION=us-east-1                   # LLM_PROVIDER=bedrock のとき必須
 ANSWER_AGENT_MODEL_NAME=gpt-5.6-luna   # 必須（LLM_PROVIDER のモデル名。Gemini なら例: gemini-3.5-flash-lite）
 INDEX_DB_PATH=data/index.sqlite        # 既定値
 CHAT_DB_PATH=data/chat.sqlite          # 既定値（gitignore 済み・使い捨て）
@@ -256,6 +257,7 @@ LLM_PROVIDER=gemini GEMINI_API_KEY=... uv run python scripts/build_index.py \
 |---|---|---|
 | `openai`（既定） | `ANSWER_AGENT_MODEL_NAME` の OpenAI モデル | `text-embedding-3-large`（3072 次元） |
 | `gemini` | `ANSWER_AGENT_MODEL_NAME` の Gemini モデル | `gemini-embedding-001`（768 次元） |
+| `bedrock` | `ANSWER_AGENT_MODEL_NAME` の Bedrock モデル | `amazon.titan-embed-text-v2:0`（512 次元） |
 
 違う場合は、次のようなエラーで起動に失敗します。索引を作ったときと同じ `LLM_PROVIDER` で起動するか、
 いまの `LLM_PROVIDER` で `build_index.py` を実行して索引を作り直してください。
@@ -327,6 +329,53 @@ OpenAI のキーがなくても、Google AI Studio の無料枠の Gemini API �
 - 大きな教材の索引を作ると、埋め込みの上限に達して `build_index.py` が途中で止まることがあります。
   時間をおいて実行し直してください（索引は毎回作り直されます）
 
+## Amazon Bedrock で動かす
+
+AWS の認証情報で、Amazon Nova と Titan Text Embeddings V2 を使います。認証情報は boto3 の標準の探し方
+（`AWS_ACCESS_KEY_ID` などの環境変数、`~/.aws`）で読むので、`.env` には書きません。
+
+1. AWS アクセスポータルの「Access keys」にある環境変数の設定を、demo-api を動かすターミナルに貼る
+   （一時的な認証情報なので、期限が切れたら貼り直す）
+2. モデルを使えるか確かめる（教材も索引も使わない）
+
+   ```bash
+   AWS_REGION=us-east-1 uv run python scripts/check_bedrock.py --model amazon.nova-lite-v1:0
+   ```
+
+3. `.env` に次を書く
+
+   ```bash
+   LLM_PROVIDER=bedrock
+   AWS_REGION=us-east-1
+   ANSWER_AGENT_MODEL_NAME=amazon.nova-lite-v1:0
+   ```
+
+4. Titan の埋め込みで索引を作り直す（元の索引は読むだけ）
+
+   ```bash
+   uv run python scripts/reembed_index.py --source data/index.sqlite --output data/index_bedrock.sqlite
+   ```
+
+5. `INDEX_DB_PATH` に作った索引の絶対パスを渡し、リポジトリルートで `pnpm dev` を実行する
+
+   ```bash
+   INDEX_DB_PATH="$PWD/apps/demo-api/data/index_bedrock.sqlite" pnpm dev
+   ```
+
+## 評価用の質問で計測する
+
+同じ質問でも検索回数やトークン数は毎回ぶれるため、変更の前後は複数回の平均で比べます。`no` と `question` の
+列を持つ CSV を用意し、`QURI_TRACE=1` で起動した demo-api に送ります。
+
+```bash
+uv run --extra dev python scripts/run_eval.py --questions data/eval/questions.csv \
+  --runs 3 --output data/eval/baseline
+```
+
+最初の文字が出るまでの秒数・回答完了までの秒数・トークン数・検索回数の平均と 95 パーセンタイル、
+○・△・× を書き込む判定用の CSV を出力します。回答は教材の内容を含むので、出力は `data/`（gitignore 済み）に
+置いてください。
+
 ## 教材の差し替え
 
 1. 教材ディレクトリの `.txt` / `.md` と `manifest.json` を編集する
@@ -342,7 +391,7 @@ uv run pytest
 uv run ruff check --fix . && uv run ruff format .
 ```
 
-テストはフェイク埋め込みとフェイクの Gemini API を使うため、API キーなしで実行できます。
+テストはフェイク埋め込みとフェイクの Gemini API・Bedrock を使うため、API キーや AWS の認証情報なしで実行できます。
 
 ## 構成
 
@@ -352,7 +401,7 @@ src/infrastructure/
   trace_log.py                 # トレースのターミナル・JSONL への書き出し（QURI_TRACE=1）
   index_builder.py             # manifest + テキスト教材 → 索引生成
   chunking.py                  # チャンク分割（matsuolab/quri の pipeline のコピー、150/20 トークン）
-  embeddings.py                # Embedder Protocol と OpenAI / Gemini 実装
+  embeddings.py                # Embedder Protocol と OpenAI / Gemini / Bedrock 実装
   llm_provider.py              # LLM_PROVIDER ごとのチャットモデルと Embedder の組み立て
   retrieval/sqlite_retriever.py  # keyword / vector の Retriever 実装
 scripts/build_index.py         # 索引ビルド CLI
