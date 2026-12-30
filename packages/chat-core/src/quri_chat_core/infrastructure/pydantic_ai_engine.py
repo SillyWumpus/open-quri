@@ -68,6 +68,10 @@ from quri_chat_core.infrastructure.figure_instructions import (
 )
 from quri_chat_core.infrastructure.figure_load_limits import FigureLoadLimits
 from quri_chat_core.infrastructure.figure_review import FigureBlockReviewer, review_figure
+from quri_chat_core.infrastructure.leading_thinking_filter import (
+    LeadingThinkingFilter,
+    strip_leading_thinking,
+)
 from quri_chat_core.infrastructure.trace_record import TraceSink, build_trace_record
 
 logger = logging.getLogger(__name__)
@@ -375,6 +379,7 @@ class PydanticAIChatEngine:
         collected_reasoning: dict[str, list[str]] = {}
         emitted_text_length = 0
         citation_marker_filter = _CitationMarkerFilter()
+        thinking_filter = LeadingThinkingFilter()
         # 図を書かせるときは、回答の図を出す前に見直す（quri#2041 の ADR）
         review_usage = RunUsage()
         figure_blocks = (
@@ -397,7 +402,7 @@ class PydanticAIChatEngine:
             events: Any,
         ) -> None:
             """event_stream_handler: reasoning/tool/text イベントをキューに送る。"""
-            nonlocal pending_reasoning_id, emitted_text_length
+            nonlocal pending_reasoning_id, emitted_text_length, thinking_filter
             async for event in events:
                 match event:
                     case PartStartEvent(part=ThinkingPart() as part):
@@ -410,17 +415,24 @@ class PydanticAIChatEngine:
                     case PartDeltaEvent(delta=ThinkingPartDelta() as delta):
                         if pending_reasoning_id is not None and delta.content_delta:
                             collected_reasoning[pending_reasoning_id].append(delta.content_delta)
-                    case PartStartEvent(part=TextPart() as part) if part.content:
+                    case PartStartEvent(part=TextPart() as part):
+                        thinking_filter = LeadingThinkingFilter()
                         emitted_text_length += len(part.content)
-                        filtered = citation_marker_filter.feed(part.content)
+                        filtered = citation_marker_filter.feed(thinking_filter.feed(part.content))
                         if filtered:
                             await event_queue.put(TextDelta(content=filtered))
                     case PartDeltaEvent(delta=TextPartDelta() as delta):
                         if delta.content_delta:
                             emitted_text_length += len(delta.content_delta)
-                            filtered = citation_marker_filter.feed(delta.content_delta)
+                            filtered = citation_marker_filter.feed(
+                                thinking_filter.feed(delta.content_delta)
+                            )
                             if filtered:
                                 await event_queue.put(TextDelta(content=filtered))
+                    case PartEndEvent(part=TextPart()):
+                        filtered = citation_marker_filter.feed(thinking_filter.finish())
+                        if filtered:
+                            await event_queue.put(TextDelta(content=filtered))
                     case PartStartEvent(part=ToolCallPart() as part) if (
                         part.tool_name in self._visible_tools
                     ):
@@ -530,7 +542,7 @@ class PydanticAIChatEngine:
             yield ReasoningCompleted(id=pending_reasoning_id, content=content)
 
         result = await run_task
-        final_text: str = result.output
+        final_text: str = strip_leading_thinking(result.output)
         answer_basis_declared = deps.used_block_ids is not None
         answer_basis_block_count = (
             len(deps.used_block_ids) if deps.used_block_ids is not None else 0

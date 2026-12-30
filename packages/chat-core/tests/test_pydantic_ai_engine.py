@@ -56,6 +56,7 @@ from quri_chat_core.infrastructure.pydantic_ai_engine import (
     _USER_VISIBLE_TOOLS,
     PydanticAIChatEngine,
 )
+from quri_chat_core.infrastructure.trace_record import TraceRecord
 from tests.conftest import make_scripted_chat_model
 
 
@@ -1418,3 +1419,38 @@ class TestFigureKindsEnabled:
         events = [e async for e in engine.stream_response("質問", (), resolved_scope=None)]
 
         assert "".join(e.content for e in events if isinstance(e, TextDelta)) == "答えです。"
+
+
+class TestLeadingThinking:
+    """Nova が回答の文に混ぜる <thinking> の扱い"""
+
+    async def test_ツール呼び出しの前と回答の先頭の考えを画面とトレースに出さない(self) -> None:
+        async def stream(
+            messages: list[ModelMessage],
+            info: AgentInfo,  # noqa: ARG001 -- FunctionModel の呼び出しの形
+        ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            yield "<thinking"
+            yield ">考え</"
+            yield "thinking>\n"
+            if len(messages) == 1:
+                yield {
+                    1: DeltaToolCall(
+                        name="record_answer_basis",
+                        json_args='{"answer_type": "general_knowledge", "used_block_ids": []}',
+                    )
+                }
+            else:
+                yield "回答"
+                yield "です。"
+
+        records: list[TraceRecord] = []
+        engine = PydanticAIChatEngine(
+            model=FunctionModel(stream_function=stream),
+            usage_limits=DEFAULT_USAGE_LIMITS,
+            trace_sink=records.append,
+        )
+
+        events = [event async for event in engine.stream_response("質問", ())]
+
+        assert [e.content for e in events if isinstance(e, TextDelta)] == ["回答", "です。"]
+        assert records[0].answer == "回答です。"
