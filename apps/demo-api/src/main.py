@@ -135,8 +135,9 @@ def create_app(
                 "Each token is matched independently with OR logic.\n"
             ),
         )
+        vector_retriever = SqliteVectorRetriever(_index_conn, embedder, top_k=_RETRIEVAL_TOP_K)
         vector_factory = build_retrieval_tool_factory(
-            SqliteVectorRetriever(_index_conn, embedder, top_k=_RETRIEVAL_TOP_K),
+            vector_retriever,
             tool_name="vector_search",
             description=(
                 "Search course materials by semantic similarity.\n\nArgs:\n    query: Search query\n"
@@ -147,6 +148,7 @@ def create_app(
         chat_engine = PydanticAIChatEngine(
             model=model,
             tool_factories=[keyword_factory, vector_factory],
+            initial_retriever=vector_retriever,
             usage_limits=DEFAULT_USAGE_LIMITS,
             trace_sink=trace_log.receive if trace_log is not None else None,
         )

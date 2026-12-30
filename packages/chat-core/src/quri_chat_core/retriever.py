@@ -59,6 +59,34 @@ class Retriever(Protocol):
         ...
 
 
+async def search_for_model(
+    retriever: Retriever,
+    query: str,
+    *,
+    tool_name: RetrievalToolName,
+    tool_call_id: str,
+    scope: ResolvedScope | None,
+    state: AgentRunState,
+) -> str:
+    """検索してブロックを state に蓄積し、結果をモデルに渡す文字列にする
+
+    検索に失敗しても例外は投げず、失敗したことを伝える文字列を返す。
+    """
+    try:
+        blocks = await retriever.search(
+            query,
+            course_slug=scope.course_slug if scope else None,
+            lecture_slug=scope.lecture_slug if scope else None,
+        )
+        if not blocks:
+            return _EMPTY_RESULT_MESSAGE
+        state.add_returned_blocks(tool_call_id, blocks)
+        return "\n\n".join(f"[block_id:{b.block_id}]\n[{b.title}]\n{b.content}" for b in blocks)
+    except Exception:
+        logger.exception("%s 例外", tool_name)
+        return _ERROR_MESSAGE
+
+
 def build_retrieval_tool_factory(
     retriever: Retriever,
     *,
@@ -78,23 +106,15 @@ def build_retrieval_tool_factory(
     """
 
     def factory(scope: ResolvedScope | None) -> RetrievalTool:
-        course_slug = scope.course_slug if scope else None
-        lecture_slug = scope.lecture_slug if scope else None
-
         async def retrieval_tool(ctx: RunContext[AgentRunState], query: str) -> str:
-            try:
-                blocks = await retriever.search(
-                    query, course_slug=course_slug, lecture_slug=lecture_slug
-                )
-                if not blocks:
-                    return _EMPTY_RESULT_MESSAGE
-                ctx.deps.add_returned_blocks(ctx.tool_call_id or "", blocks)
-                return "\n\n".join(
-                    f"[block_id:{b.block_id}]\n[{b.title}]\n{b.content}" for b in blocks
-                )
-            except Exception:
-                logger.exception("%s 例外", tool_name)
-                return _ERROR_MESSAGE
+            return await search_for_model(
+                retriever,
+                query,
+                tool_name=tool_name,
+                tool_call_id=ctx.tool_call_id or "",
+                scope=scope,
+                state=ctx.deps,
+            )
 
         retrieval_tool.__name__ = tool_name
         retrieval_tool.__qualname__ = tool_name

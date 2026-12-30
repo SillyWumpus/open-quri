@@ -129,6 +129,7 @@ def _make_engine(
         custom_output_text=result_text,
     )  # type: ignore[assignment]
     engine._tool_factories = tool_factories
+    engine._initial_retriever = None
     engine._run_limits = DEFAULT_USAGE_LIMITS
     engine._extra_tools = ()
     engine._visible_tools = _USER_VISIBLE_TOOLS
@@ -157,6 +158,7 @@ def _make_scripted_engine(
         result_text=result_text,
     )  # type: ignore[assignment]
     engine._tool_factories = tool_factories
+    engine._initial_retriever = None
     engine._run_limits = DEFAULT_USAGE_LIMITS
     engine._extra_tools = ()
     engine._visible_tools = _USER_VISIBLE_TOOLS

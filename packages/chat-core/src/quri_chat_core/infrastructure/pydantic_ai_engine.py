@@ -73,6 +73,7 @@ from quri_chat_core.infrastructure.leading_thinking_filter import (
     strip_leading_thinking,
 )
 from quri_chat_core.infrastructure.trace_record import TraceSink, build_trace_record
+from quri_chat_core.retriever import RetrievalToolName, Retriever, search_for_model
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,10 @@ _EXTENSION_TO_MEDIA_TYPE: dict[str, str] = {
 # UI に公開するツール名の allowlist。ここにないツールはイベントとして emit しない。
 # pydantic-ai 内部の output tool（final_result 等）は自動的に除外される。
 _USER_VISIBLE_TOOLS: frozenset[str] = frozenset({"keyword_search", "vector_search"})
+
+# モデルを呼ぶ前にアプリが行う検索。モデル自身の vector_search と同じ形で、画面・履歴・トレースに出す
+_INITIAL_SEARCH_TOOL_NAME: RetrievalToolName = "vector_search"
+_INITIAL_SEARCH_CALL_ID = "initial_search"
 
 # Responses API の一部モデル（gpt-5.6-luna 等）は、citation annotation を
 # private-use area の不可視文字で囲んだトークン（例: "cite4b34ec44-..."）を
@@ -292,6 +297,7 @@ class PydanticAIChatEngine:
         *,
         model: Model,
         tool_factories: Sequence[RetrievalToolFactory] = (),
+        initial_retriever: Retriever | None = None,
         usage_limits: UsageLimits | None = None,
         figures_enabled: bool = False,
         extra_tools: Sequence[Callable[..., Awaitable[str] | str]] = (),
@@ -303,6 +309,8 @@ class PydanticAIChatEngine:
     ):
         """
         Args:
+            initial_retriever: 質問の文でアプリが必ず行う、最初の検索。小さいモデルは、検索してから答える
+                指示を守らないことがあるため、結果を渡してから答えさせる。None ならモデルに任せる
             extra_tools: 検索以外に AI に渡すツール（デスクトップ版のスライドのツールなど）。スコープに依存しない
             visible_tool_names: 検索のツールに加えて、画面にツールの動きを出すツールの名前
             extra_instructions: 基本の指示の後に足す指示（ツールの使い方など）
@@ -315,6 +323,7 @@ class PydanticAIChatEngine:
         """
         self._model = model
         self._tool_factories = tool_factories
+        self._initial_retriever = initial_retriever
         # 図を書かせる指示は環境ごとに有効にする（quri#2041 の ADR）。既定では入れない
         self._figures_enabled = figures_enabled
         self._extra_tools = tuple(extra_tools)
@@ -373,6 +382,51 @@ class PydanticAIChatEngine:
             "エージェント開始: history=%d件",
             len(pydantic_history),
         )
+
+        # agent.run に渡す、この質問ぶんの最初のメッセージ。最初の検索をしないときは空
+        initial_messages: list[ModelRequest | ModelResponse] = []
+        if self._initial_retriever is not None:
+            args = {"query": message}
+            yield ToolCallStarted(
+                tool_call_id=_INITIAL_SEARCH_CALL_ID, tool_name=_INITIAL_SEARCH_TOOL_NAME
+            )
+            yield ToolInputAvailable(
+                tool_call_id=_INITIAL_SEARCH_CALL_ID,
+                tool_name=_INITIAL_SEARCH_TOOL_NAME,
+                input=args,
+            )
+            found = await search_for_model(
+                self._initial_retriever,
+                message,
+                tool_name=_INITIAL_SEARCH_TOOL_NAME,
+                tool_call_id=_INITIAL_SEARCH_CALL_ID,
+                scope=resolved_scope,
+                state=deps,
+            )
+            yield ToolOutputAvailable(
+                tool_call_id=_INITIAL_SEARCH_CALL_ID, output={"result": found}
+            )
+            initial_messages = [
+                ModelRequest(parts=[UserPromptPart(content=message)]),
+                ModelResponse(
+                    parts=[
+                        ToolCallPart(
+                            tool_name=_INITIAL_SEARCH_TOOL_NAME,
+                            args=args,
+                            tool_call_id=_INITIAL_SEARCH_CALL_ID,
+                        )
+                    ]
+                ),
+                ModelRequest(
+                    parts=[
+                        ToolReturnPart(
+                            tool_name=_INITIAL_SEARCH_TOOL_NAME,
+                            content=found,
+                            tool_call_id=_INITIAL_SEARCH_CALL_ID,
+                        )
+                    ]
+                ),
+            ]
 
         event_queue: asyncio.Queue[ChatEngineEvent | None] = asyncio.Queue()
         pending_reasoning_id: str | None = None
@@ -498,9 +552,10 @@ class PydanticAIChatEngine:
 
         run_task = asyncio.create_task(
             agent.run(
-                message,
+                # 最初の検索をしたときは、質問の文も履歴の側に入っている
+                None if initial_messages else message,
                 deps=deps,
-                message_history=pydantic_history,
+                message_history=[*pydantic_history, *initial_messages],
                 usage_limits=self._run_limits,
                 event_stream_handler=_event_handler,
             )
@@ -591,7 +646,7 @@ class PydanticAIChatEngine:
                     system_prompt=instructions,
                     started_at=started_at,
                     elapsed_s=time.monotonic() - started,
-                    messages=result.new_messages(),
+                    messages=[*initial_messages, *result.new_messages()],
                     state=deps,
                     cited_blocks=cited_blocks,
                     answer=final_text,

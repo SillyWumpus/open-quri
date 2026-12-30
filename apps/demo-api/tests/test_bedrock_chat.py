@@ -128,6 +128,17 @@ class TestBedrockChat:
             api.converse_requests[1]["messages"], ensure_ascii=False
         )
 
+    async def test_Novaが検索しなくても質問で検索した教材をNovaに渡す(
+        self, bedrock_index_conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        api = FakeBedrock([_text_turn("回答です。")])
+
+        await _post_chat(api, bedrock_index_conn, tmp_path)
+
+        assert "パーセプトロンは最も単純なニューラルネットワークである" in json.dumps(
+            api.converse_requests[0]["messages"], ensure_ascii=False
+        )
+
     async def test_モデルの利用を拒否されると応答を生成できなかったエラーになる(
         self, bedrock_index_conn: sqlite3.Connection, tmp_path: Path
     ) -> None:

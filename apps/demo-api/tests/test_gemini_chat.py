@@ -156,7 +156,9 @@ class TestGeminiChat:
         assert events[-1] == {"type": "finish", "reason": "stop"}
         # 質問は検索クエリ用として Gemini で埋め込まれる
         assert [(r["content"]["parts"][0]["text"], r["taskType"]) for r in api.embed_requests] == [
-            ("パーセプトロン", "RETRIEVAL_QUERY")
+            # アプリが質問の文で行う最初の検索と、Gemini が選んだ語での検索
+            ("パーセプトロンとは？", "RETRIEVAL_QUERY"),
+            ("パーセプトロン", "RETRIEVAL_QUERY"),
         ]
         # 検索で見つかった教材の本文が、2 回目の生成のときに Gemini へ渡る
         function_responses = [
@@ -165,9 +167,9 @@ class TestGeminiChat:
             for part in content["parts"]
             if "functionResponse" in part
         ]
-        assert [r["name"] for r in function_responses] == ["vector_search"]
+        assert [r["name"] for r in function_responses] == ["vector_search", "vector_search"]
         assert "パーセプトロンは最も単純なニューラルネットワークである" in json.dumps(
-            function_responses[0]["response"], ensure_ascii=False
+            function_responses[1]["response"], ensure_ascii=False
         )
         trace_file = tmp_path / "traces.jsonl"
         if trace:
