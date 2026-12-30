@@ -134,14 +134,16 @@ class _CitationMarkerFilter:
 async def record_answer_basis(
     ctx: RunContext[AgentRunState],
     answer_type: AnswerType,
-    used_block_ids: list[str],
+    used_block_ids: Sequence[str] = (),
 ) -> str:
     """Record the basis of the final answer.
 
     Args:
         answer_type: Classification of the final answer.
         used_block_ids: block_id values actually used as evidence in the final answer.
+            Empty when no material block supports the answer.
     """
+    # used_block_ids を必須にすると、省いて申告するモデル（Nova Lite）で再試行の上限に達し、回答ごと失敗する
     parsed_ids: set[UUID] = set()
     rejected: list[RejectedBlockId] = []
     available_ids = {block.block_id for block in ctx.deps.collected_blocks}

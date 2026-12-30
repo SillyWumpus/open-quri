@@ -1456,3 +1456,37 @@ class TestLeadingThinking:
 
         assert [e.content for e in events if isinstance(e, TextDelta)] == ["回答", "です。"]
         assert records[0].answer == "回答です。"
+
+
+class TestAnswerBasisWithoutBlockIds:
+    async def test_根拠のIDを省いて申告しても回答を失敗させず出典なしとして扱う(self) -> None:
+        """Nova Lite は、使った教材がないとき used_block_ids を省くことがある"""
+
+        async def stream(
+            messages: list[ModelMessage],  # noqa: ARG001 -- FunctionModel の呼び出しの形
+            info: AgentInfo,  # noqa: ARG001 -- FunctionModel の呼び出しの形
+        ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            nonlocal calls
+            calls += 1
+            # 指摘されても同じ形で申告し直す
+            if calls <= 2:
+                yield {
+                    0: DeltaToolCall(
+                        name="record_answer_basis", json_args='{"answer_type": "search_error"}'
+                    )
+                }
+            else:
+                yield "回答です。"
+
+        calls = 0
+        records: list[TraceRecord] = []
+        engine = PydanticAIChatEngine(
+            model=FunctionModel(stream_function=stream), trace_sink=records.append
+        )
+
+        events = [e async for e in engine.stream_response("質問", ())]
+
+        assert "".join(e.content for e in events if isinstance(e, TextDelta)) == "回答です。"
+        assert not [e for e in events if isinstance(e, SourceDocument)]
+        assert records[0].answer_basis is not None
+        assert records[0].answer_basis.answer_type == "search_error"
